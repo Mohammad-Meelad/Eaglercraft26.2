@@ -1,69 +1,78 @@
--- VeinMiner Mod for Eaglercraft
--- Automatically mines connected ores, logs/wood, and packed/blue ice
--- Damages the held tool per block, breaks/destroys the tool at 0 durability, and stops
-
+-- VeinMiner Mod for Eaglercraft (Universal Wood/Jungle Log, Ores & Ice + Tool Break)
 local MAX_BLOCKS = 64
 local isMining = false
+local DEBUG_WOOD = true
 
--- Whitelist of block IDs / names that trigger VeinMiner
-local ALLOWED_BLOCKS = {
-    -- Ores (Regular & Deepslate)
-    ["coal_ore"] = true, ["deepslate_coal_ore"] = true,
-    ["iron_ore"] = true, ["deepslate_iron_ore"] = true,
-    ["copper_ore"] = true, ["deepslate_copper_ore"] = true,
-    ["gold_ore"] = true, ["deepslate_gold_ore"] = true,
-    ["redstone_ore"] = true, ["deepslate_redstone_ore"] = true,
-    ["emerald_ore"] = true, ["deepslate_emerald_ore"] = true,
-    ["lapis_ore"] = true, ["deepslate_lapis_ore"] = true,
-    ["diamond_ore"] = true, ["deepslate_diamond_ore"] = true,
-    ["nether_quartz_ore"] = true,
-    ["nether_gold_ore"] = true,
-    ["ancient_debris"] = true,
-
-    -- Wood & Logs (All variants including Spruce)
-    ["oak_log"] = true, ["stripped_oak_log"] = true,
-    ["spruce_log"] = true, ["stripped_spruce_log"] = true,
-    ["birch_log"] = true, ["stripped_birch_log"] = true,
-    ["jungle_log"] = true, ["stripped_jungle_log"] = true,
-    ["acacia_log"] = true, ["stripped_acacia_log"] = true,
-    ["dark_oak_log"] = true, ["stripped_dark_oak_log"] = true,
-    ["mangrove_log"] = true, ["stripped_mangrove_log"] = true,
-    ["cherry_log"] = true, ["stripped_cherry_log"] = true,
-    ["crimson_stem"] = true, ["stripped_crimson_stem"] = true,
-    ["warped_stem"] = true, ["stripped_warped_stem"] = true,
-    ["log"] = true, ["log2"] = true, -- Legacy IDs
-
-    -- Packed & Blue Ice
-    ["packed_ice"] = true,
-    ["blue_ice"] = true
+local EXACT_ALLOWED = {
+    ["14"] = true, ["15"] = true, ["16"] = true, ["17"] = true,
+    ["21"] = true, ["56"] = true, ["73"] = true, ["74"] = true,
+    ["129"] = true, ["153"] = true, ["162"] = true, ["174"] = true, ["266"] = true,
+    ["ancient_debris"] = true, ["packed_ice"] = true, ["blue_ice"] = true,
+    ["log"] = true, ["log2"] = true
 }
 
--- Normalize block name (strips "minecraft:" prefix if present)
-local function normalizeBlockName(rawName)
-    if not rawName then return "" end
-    local name = tostring(rawName):lower()
-    name = name:gsub("^minecraft:", "")
-    return name
+-- Extract and clean the base block name (strips namespaces, "tile.", and "[axis=...]" blockstates)
+local function normalizeBlockName(block)
+    if not block then return "" end
+    local raw = ""
+    if type(block) == "string" or type(block) == "number" then
+        raw = tostring(block)
+    elseif type(block) == "table" or type(block) == "userdata" then
+        raw = tostring(block.name or block.id or block.type or block.blockId or "")
+    end
+    local clean = raw:lower()
+    clean = clean:gsub("^minecraft:", "")
+    clean = clean:gsub("^tile%.", "")
+    clean = clean:gsub("%.name$", "")
+    clean = clean:gsub("%[.*%]$", "") -- Strip blockstate tags like [axis=y]
+    return clean
 end
 
--- Check if a block is on the whitelist
-local function isAllowedBlock(blockName)
-    local clean = normalizeBlockName(blockName)
-    return ALLOWED_BLOCKS[clean] == true
-end
+-- Check if the block is any ore, log/wood (including jungle), or packed/blue ice
+local function isAllowedBlock(clean)
+    if clean == "" then return false end
+    if EXACT_ALLOWED[clean] then return true end
 
--- Check if two blocks belong to the same vein
-local function isSameVein(targetClean, neighborClean)
-    if targetClean == neighborClean then
+    if clean:find("_ore") or clean:find("ore%.") or clean:find("ore_") then
         return true
     end
-    if targetClean:find("redstone_ore") and neighborClean:find("redstone_ore") then
+
+    -- Match all log/wood/stem/hyphae formats (e.g., jungle_log, log.jungle, log_jungle, jungle_wood)
+    if clean:find("log") or clean:find("_wood") or clean:find("_stem") or clean:find("_hyphae") then
         return true
     end
+
+    if clean:find("packed_ice") or clean:find("blue_ice") then
+        return true
+    end
+
     return false
 end
 
--- Breadth-First Search (3x3x3 cube around each block) to find connected vein
+-- Check if neighbor belongs to the same vein (ignoring axis/stripped differences on same wood type)
+local function isSameVein(targetClean, neighborClean)
+    if targetClean == "" or neighborClean == "" then return false end
+    if targetClean == neighborClean then return true end
+
+    if targetClean:find("redstone_ore") and neighborClean:find("redstone_ore") then
+        return true
+    end
+
+    -- Match any two logs/wood of the same species (e.g., stripped_jungle_log + jungle_log)
+    local speciesList = {"oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "crimson", "warped"}
+    for _, species in ipairs(speciesList) do
+        if targetClean:find(species) and neighborClean:find(species) then
+            if (targetClean:find("log") or targetClean:find("wood") or targetClean:find("stem")) and
+               (neighborClean:find("log") or neighborClean:find("wood") or neighborClean:find("stem")) then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+-- Breadth-First Search (3x3x3 cube around each block)
 local function getConnectedBlocks(world, startX, startY, startZ, targetClean)
     local visited = {}
     local queue = {{x = startX, y = startY, z = startZ}}
@@ -87,9 +96,17 @@ local function getConnectedBlocks(world, startX, startY, startZ, targetClean)
 
                         if not visited[k] then
                             visited[k] = true
-                            local block = world.getBlock(nx, ny, nz)
+                            local block = nil
+                            if world.getBlock then
+                                block = world.getBlock(nx, ny, nz)
+                            elseif world.getBlockAt then
+                                block = world.getBlockAt(nx, ny, nz)
+                            elseif world.getBlockId then
+                                block = world.getBlockId(nx, ny, nz)
+                            end
+
                             if block then
-                                local nClean = normalizeBlockName(block.name or block.id)
+                                local nClean = normalizeBlockName(block)
                                 if isSameVein(targetClean, nClean) then
                                     table.insert(results, {x = nx, y = ny, z = nz})
                                     table.insert(queue, {x = nx, y = ny, z = nz})
@@ -108,7 +125,6 @@ local function getConnectedBlocks(world, startX, startY, startZ, targetClean)
     return results
 end
 
--- Check whether the held tool is broken/empty
 local function isToolBroken(item)
     if not item then return true end
     if item.count ~= nil and item.count <= 0 then return true end
@@ -118,16 +134,10 @@ local function isToolBroken(item)
     return false
 end
 
--- Apply 1 durability damage and shatter/remove the tool if it reaches 0 durability
 local function damageAndBreakTool(player, heldItem)
     if not heldItem then return false end
+    if player.isCreative and player.isCreative() then return false end
 
-    -- Skip durability loss if player is in Creative mode
-    if player.isCreative and player.isCreative() then
-        return false
-    end
-
-    -- Apply 1 point of durability damage
     if heldItem.damageItem then
         heldItem.damageItem(1, player)
     elseif player.damageHeldItem then
@@ -136,14 +146,12 @@ local function damageAndBreakTool(player, heldItem)
         heldItem.damage = heldItem.damage + 1
     end
 
-    -- Check if the tool just hit or exceeded its max durability
     if isToolBroken(heldItem) then
         if heldItem.breakItem then
             heldItem.breakItem(player)
         elseif player.breakHeldItem then
             player.breakHeldItem()
         else
-            -- Fallback: play item break sound and clear the main-hand slot
             if player.playSound then
                 player.playSound("entity.item.break", 1.0, 1.0)
             end
@@ -155,51 +163,73 @@ local function damageAndBreakTool(player, heldItem)
                 heldItem.count = 0
             end
         end
-        return true -- Signals that the tool broke
+        return true
     end
 
     return false
 end
 
--- Main block-break event hook
-events.on("block_break", function(event)
+local function onBlockBreak(event)
     if isMining then return end
 
     local player = event.player
-    local world = event.world
+    local world = event.world or (player and player.world)
     local block = event.block
 
     if not player or not world or not block then return end
 
-    local targetClean = normalizeBlockName(block.name or block.id)
-    if not isAllowedBlock(targetClean) then
+    local targetClean = normalizeBlockName(block)
+    local allowed = isAllowedBlock(targetClean)
+
+    if not allowed then
+        if DEBUG_WOOD then
+            local msg = "[VeinMiner] Ignored: '" .. targetClean .. "'"
+            if player.sendMessage then player.sendMessage(msg) elseif print then print(msg) end
+        end
         return
     end
 
-    local heldItem = player.getHeldItem and player.getHeldItem() or nil
+    local heldItem = player.getHeldItem and player.getHeldItem() or (player.getMainHandItem and player.getMainHandItem() or nil)
     local hasDamageableTool = heldItem and heldItem.maxDamage and heldItem.maxDamage > 0
 
-    -- If holding a damageable tool that already broke on the very first block, stop immediately
     if hasDamageableTool and isToolBroken(heldItem) then
         return
     end
 
     isMining = true
 
-    local connected = getConnectedBlocks(world, block.x, block.y, block.z, targetClean)
+    local bx = block.x or (block.pos and block.pos.x)
+    local by = block.y or (block.pos and block.pos.y)
+    local bz = block.z or (block.pos and block.pos.z)
+
+    local connected = getConnectedBlocks(world, bx, by, bz, targetClean)
+
+    if DEBUG_WOOD then
+        local msg = "[VeinMiner] Matched '" .. targetClean .. "' | Connected: " .. tostring(#connected)
+        if player.sendMessage then player.sendMessage(msg) elseif print then print(msg) end
+    end
 
     for _, pos in ipairs(connected) do
-        -- Break the next connected block and drop its items
-        world.breakBlock(pos.x, pos.y, pos.z, true, player)
+        if world.breakBlock then
+            world.breakBlock(pos.x, pos.y, pos.z, true, player)
+        elseif world.destroyBlock then
+            world.destroyBlock(pos.x, pos.y, pos.z, true)
+        elseif world.setBlock then
+            world.setBlock(pos.x, pos.y, pos.z, "air")
+        end
 
-        -- Damage the tool; if this block breaks the tool, destroy it and stop mining the vein
         if hasDamageableTool then
-            local brokeNow = damageAndBreakTool(player, heldItem)
-            if brokeNow then
+            if damageAndBreakTool(player, heldItem) then
                 break
             end
         end
     end
 
     isMining = false
-end)
+end
+
+if events and events.on then
+    events.on("block_break", onBlockBreak)
+    events.on("blockBreak", onBlockBreak)
+    events.on("BlockBreakEvent", onBlockBreak)
+end
