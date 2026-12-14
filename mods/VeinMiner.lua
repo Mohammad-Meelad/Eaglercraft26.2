@@ -1,118 +1,127 @@
--- VeinMiner Mod for Eaglercraft (Universal Wood/Jungle Log, Ores & Ice + Tool Break)
-local MAX_BLOCKS = 64
-local isMining = false
-local DEBUG_WOOD = true
+-- name: VeinMiner 26.4
+-- id: veinminer
+-- version: 1.5.0
+-- author: Meelad
+-- description: Automatically breaks connected ores, logs, and ice only (never dirt, grass, or stone) and damages your tool.
+-- permissions: commands
 
-local EXACT_ALLOWED = {
-    ["14"] = true, ["15"] = true, ["16"] = true, ["17"] = true,
-    ["21"] = true, ["56"] = true, ["73"] = true, ["74"] = true,
-    ["129"] = true, ["153"] = true, ["162"] = true, ["174"] = true, ["266"] = true,
-    ["ancient_debris"] = true, ["packed_ice"] = true, ["blue_ice"] = true,
-    ["log"] = true, ["log2"] = true
+local MAX_BLOCKS = 64
+
+-- ONLY these exact blocks will ever trigger VeinMiner (no dirt, grass, stone, or leaves)
+local ALLOWED_BLOCKS = {
+    -- Ores
+    ["minecraft:coal_ore"] = true,
+    ["minecraft:deepslate_coal_ore"] = true,
+    ["minecraft:iron_ore"] = true,
+    ["minecraft:deepslate_iron_ore"] = true,
+    ["minecraft:copper_ore"] = true,
+    ["minecraft:deepslate_copper_ore"] = true,
+    ["minecraft:gold_ore"] = true,
+    ["minecraft:deepslate_gold_ore"] = true,
+    ["minecraft:nether_gold_ore"] = true,
+    ["minecraft:redstone_ore"] = true,
+    ["minecraft:deepslate_redstone_ore"] = true,
+    ["minecraft:emerald_ore"] = true,
+    ["minecraft:deepslate_emerald_ore"] = true,
+    ["minecraft:lapis_ore"] = true,
+    ["minecraft:deepslate_lapis_ore"] = true,
+    ["minecraft:diamond_ore"] = true,
+    ["minecraft:deepslate_diamond_ore"] = true,
+    ["minecraft:nether_quartz_ore"] = true,
+    ["minecraft:ancient_debris"] = true,
+
+    -- All Logs & Wood (including Spruce)
+    ["minecraft:oak_log"] = true,
+    ["minecraft:spruce_log"] = true,
+    ["minecraft:birch_log"] = true,
+    ["minecraft:jungle_log"] = true,
+    ["minecraft:acacia_log"] = true,
+    ["minecraft:dark_oak_log"] = true,
+    ["minecraft:mangrove_log"] = true,
+    ["minecraft:cherry_log"] = true,
+    ["minecraft:pale_oak_log"] = true,
+    ["minecraft:crimson_stem"] = true,
+    ["minecraft:warped_stem"] = true,
+    ["minecraft:oak_wood"] = true,
+    ["minecraft:spruce_wood"] = true,
+    ["minecraft:birch_wood"] = true,
+    ["minecraft:jungle_wood"] = true,
+    ["minecraft:acacia_wood"] = true,
+    ["minecraft:dark_oak_wood"] = true,
+    ["minecraft:mangrove_wood"] = true,
+    ["minecraft:cherry_wood"] = true,
+    ["minecraft:pale_oak_wood"] = true,
+
+    -- Ice
+    ["minecraft:packed_ice"] = true,
+    ["minecraft:blue_ice"] = true
 }
 
--- Extract and clean the base block name (strips namespaces, "tile.", and "[axis=...]" blockstates)
-local function normalizeBlockName(block)
-    if not block then return "" end
-    local raw = ""
-    if type(block) == "string" or type(block) == "number" then
-        raw = tostring(block)
-    elseif type(block) == "table" or type(block) == "userdata" then
-        raw = tostring(block.name or block.id or block.type or block.blockId or "")
+local function normalizeId(raw)
+    if type(raw) == "table" then
+        raw = raw.id or raw.name or ""
     end
-    local clean = raw:lower()
-    clean = clean:gsub("^minecraft:", "")
-    clean = clean:gsub("^tile%.", "")
-    clean = clean:gsub("%.name$", "")
-    clean = clean:gsub("%[.*%]$", "") -- Strip blockstate tags like [axis=y]
-    return clean
+    if type(raw) ~= "string" then return "" end
+    local id = string.match(raw, "^([^%[]+)") or raw
+    if id ~= "" and not string.find(id, ":") then
+        id = "minecraft:" .. id
+    end
+    return id
 end
 
--- Check if the block is any ore, log/wood (including jungle), or packed/blue ice
-local function isAllowedBlock(clean)
-    if clean == "" then return false end
-    if EXACT_ALLOWED[clean] then return true end
+local isVeinMining = false
 
-    if clean:find("_ore") or clean:find("ore%.") or clean:find("ore_") then
-        return true
+on("block_break", function(e)
+    if isVeinMining then return end
+
+    local targetId = normalizeId(e.block)
+    if not ALLOWED_BLOCKS[targetId] then
+        return
     end
 
-    -- Match all log/wood/stem/hyphae formats (e.g., jungle_log, log.jungle, log_jungle, jungle_wood)
-    if clean:find("log") or clean:find("_wood") or clean:find("_stem") or clean:find("_hyphae") then
-        return true
-    end
+    local gamemode = player.gamemode()
+    local isSurvival = (gamemode == "survival" or gamemode == "adventure")
+    local tool = player.heldItem()
+    local hasDurability = (tool ~= nil and tool.maxDamage ~= nil and tool.maxDamage > 0)
 
-    if clean:find("packed_ice") or clean:find("blue_ice") then
-        return true
-    end
-
-    return false
-end
-
--- Check if neighbor belongs to the same vein (ignoring axis/stripped differences on same wood type)
-local function isSameVein(targetClean, neighborClean)
-    if targetClean == "" or neighborClean == "" then return false end
-    if targetClean == neighborClean then return true end
-
-    if targetClean:find("redstone_ore") and neighborClean:find("redstone_ore") then
-        return true
-    end
-
-    -- Match any two logs/wood of the same species (e.g., stripped_jungle_log + jungle_log)
-    local speciesList = {"oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "crimson", "warped"}
-    for _, species in ipairs(speciesList) do
-        if targetClean:find(species) and neighborClean:find(species) then
-            if (targetClean:find("log") or targetClean:find("wood") or targetClean:find("stem")) and
-               (neighborClean:find("log") or neighborClean:find("wood") or neighborClean:find("stem")) then
-                return true
-            end
+    -- Cap max blocks so the tool stops at 1 durability instead of shattering
+    local allowedBreaks = MAX_BLOCKS
+    if isSurvival and hasDurability then
+        local remaining = tool.maxDamage - tool.damage - 1
+        if remaining <= 0 then
+            return
+        end
+        if remaining < allowedBreaks then
+            allowedBreaks = remaining
         end
     end
 
-    return false
-end
+    isVeinMining = true
 
--- Breadth-First Search (3x3x3 cube around each block)
-local function getConnectedBlocks(world, startX, startY, startZ, targetClean)
+    local queue = {{x = e.x, y = e.y, z = e.z}}
     local visited = {}
-    local queue = {{x = startX, y = startY, z = startZ}}
-    local results = {}
+    visited[e.x .. "," .. e.y .. "," .. e.z] = true
 
-    local function key(x, y, z)
-        return x .. "," .. y .. "," .. z
-    end
+    local brokenCount = 0
 
-    visited[key(startX, startY, startZ)] = true
-
-    while #queue > 0 and #results < MAX_BLOCKS do
-        local current = table.remove(queue, 1)
+    while #queue > 0 and brokenCount < allowedBreaks do
+        local curr = table.remove(queue, 1)
 
         for dx = -1, 1 do
             for dy = -1, 1 do
                 for dz = -1, 1 do
                     if not (dx == 0 and dy == 0 and dz == 0) then
-                        local nx, ny, nz = current.x + dx, current.y + dy, current.z + dz
-                        local k = key(nx, ny, nz)
+                        local nx, ny, nz = curr.x + dx, curr.y + dy, curr.z + dz
+                        local key = nx .. "," .. ny .. "," .. nz
 
-                        if not visited[k] then
-                            visited[k] = true
-                            local block = nil
-                            if world.getBlock then
-                                block = world.getBlock(nx, ny, nz)
-                            elseif world.getBlockAt then
-                                block = world.getBlockAt(nx, ny, nz)
-                            elseif world.getBlockId then
-                                block = world.getBlockId(nx, ny, nz)
-                            end
-
-                            if block then
-                                local nClean = normalizeBlockName(block)
-                                if isSameVein(targetClean, nClean) then
-                                    table.insert(results, {x = nx, y = ny, z = nz})
+                        if not visited[key] then
+                            visited[key] = true
+                            local neighborId = normalizeId(world.block(nx, ny, nz))
+                            if neighborId == targetId then
+                                brokenCount = brokenCount + 1
+                                if brokenCount <= allowedBreaks then
                                     table.insert(queue, {x = nx, y = ny, z = nz})
-                                    if #results >= MAX_BLOCKS then
-                                        return results
-                                    end
+                                    commands.run("setblock " .. nx .. " " .. ny .. " " .. nz .. " air destroy")
                                 end
                             end
                         end
@@ -122,114 +131,18 @@ local function getConnectedBlocks(world, startX, startY, startZ, targetClean)
         end
     end
 
-    return results
-end
-
-local function isToolBroken(item)
-    if not item then return true end
-    if item.count ~= nil and item.count <= 0 then return true end
-    if item.maxDamage and item.maxDamage > 0 and item.damage then
-        return item.damage >= item.maxDamage
-    end
-    return false
-end
-
-local function damageAndBreakTool(player, heldItem)
-    if not heldItem then return false end
-    if player.isCreative and player.isCreative() then return false end
-
-    if heldItem.damageItem then
-        heldItem.damageItem(1, player)
-    elseif player.damageHeldItem then
-        player.damageHeldItem(1)
-    elseif heldItem.damage ~= nil and heldItem.maxDamage and heldItem.maxDamage > 0 then
-        heldItem.damage = heldItem.damage + 1
-    end
-
-    if isToolBroken(heldItem) then
-        if heldItem.breakItem then
-            heldItem.breakItem(player)
-        elseif player.breakHeldItem then
-            player.breakHeldItem()
-        else
-            if player.playSound then
-                player.playSound("entity.item.break", 1.0, 1.0)
-            end
-            if player.setHeldItem then
-                player.setHeldItem(nil)
-            elseif heldItem.setCount then
-                heldItem.setCount(0)
+    -- Apply proportional durability damage to held tool
+    if brokenCount > 0 and isSurvival and hasDurability then
+        local updatedTool = player.heldItem()
+        if updatedTool and updatedTool.id == tool.id then
+            local newDamage = updatedTool.damage + brokenCount
+            if newDamage >= updatedTool.maxDamage then
+                commands.run("item replace entity @s weapon.mainhand with air")
             else
-                heldItem.count = 0
-            end
-        end
-        return true
-    end
-
-    return false
-end
-
-local function onBlockBreak(event)
-    if isMining then return end
-
-    local player = event.player
-    local world = event.world or (player and player.world)
-    local block = event.block
-
-    if not player or not world or not block then return end
-
-    local targetClean = normalizeBlockName(block)
-    local allowed = isAllowedBlock(targetClean)
-
-    if not allowed then
-        if DEBUG_WOOD then
-            local msg = "[VeinMiner] Ignored: '" .. targetClean .. "'"
-            if player.sendMessage then player.sendMessage(msg) elseif print then print(msg) end
-        end
-        return
-    end
-
-    local heldItem = player.getHeldItem and player.getHeldItem() or (player.getMainHandItem and player.getMainHandItem() or nil)
-    local hasDamageableTool = heldItem and heldItem.maxDamage and heldItem.maxDamage > 0
-
-    if hasDamageableTool and isToolBroken(heldItem) then
-        return
-    end
-
-    isMining = true
-
-    local bx = block.x or (block.pos and block.pos.x)
-    local by = block.y or (block.pos and block.pos.y)
-    local bz = block.z or (block.pos and block.pos.z)
-
-    local connected = getConnectedBlocks(world, bx, by, bz, targetClean)
-
-    if DEBUG_WOOD then
-        local msg = "[VeinMiner] Matched '" .. targetClean .. "' | Connected: " .. tostring(#connected)
-        if player.sendMessage then player.sendMessage(msg) elseif print then print(msg) end
-    end
-
-    for _, pos in ipairs(connected) do
-        if world.breakBlock then
-            world.breakBlock(pos.x, pos.y, pos.z, true, player)
-        elseif world.destroyBlock then
-            world.destroyBlock(pos.x, pos.y, pos.z, true)
-        elseif world.setBlock then
-            world.setBlock(pos.x, pos.y, pos.z, "air")
-        end
-
-        if hasDamageableTool then
-            if damageAndBreakTool(player, heldItem) then
-                break
+                commands.run("item replace entity @s weapon.mainhand with " .. updatedTool.id .. "[minecraft:damage=" .. newDamage .. "]")
             end
         end
     end
 
-    isMining = false
-end
-
-if events and events.on then
-    events.on("block_break", onBlockBreak)
-    events.on("blockBreak", onBlockBreak)
-    events.on("BlockBreakEvent", onBlockBreak)
-end
+    isVeinMining = false
+end)
