@@ -1,95 +1,69 @@
 -- name: Glasses
 -- id: glasses
--- version: 1.0.0
+-- version: 2.1.0
 -- author: Meelad
--- description: Gives you tinted "Glasses" when you pay 8 iron ingots and 1 glass pane. Use /glasses red, /glasses blue, /glasses green, /glasses yellow, /glasses orange, /glasses purple, /glasses pink, /glasses black, /glasses white or /glasses clear.
+-- description: Adds One Glass (8 iron ingots around 1 glass pane) and Glasses (One Glass + dye + One Glass in the middle row). The dye picks the color. Right-click Glasses to wear them.
 -- permissions: commands
 
--- A mod cannot add a real new item, a model, a texture or a crafting table recipe.
--- So this mod uses a leather helmet: tinted, renamed "Glasses", and it takes the
--- same 8 iron + 1 glass pane from your inventory as the recipe you described.
-
-local COLORS = {
-    red = 11546150,
-    blue = 3949738,
-    green = 6192150,
-    yellow = 16701501,
-    orange = 16351261,
-    purple = 8991416,
-    pink = 15961002,
-    black = 1908001,
-    white = 16383998,
-    clear = 8606770
+local DYES = {
+    { id = "white", name = "White", color = 16383998 },
+    { id = "orange", name = "Orange", color = 16351261 },
+    { id = "magenta", name = "Magenta", color = 13061821 },
+    { id = "light_blue", name = "Light Blue", color = 3847130 },
+    { id = "yellow", name = "Yellow", color = 16701501 },
+    { id = "lime", name = "Lime", color = 8439583 },
+    { id = "pink", name = "Pink", color = 15961002 },
+    { id = "gray", name = "Gray", color = 4673362 },
+    { id = "light_gray", name = "Light Gray", color = 10329495 },
+    { id = "cyan", name = "Cyan", color = 1481884 },
+    { id = "purple", name = "Purple", color = 8991416 },
+    { id = "blue", name = "Blue", color = 3949738 },
+    { id = "brown", name = "Brown", color = 8606770 },
+    { id = "green", name = "Green", color = 6192150 },
+    { id = "red", name = "Red", color = 11546150 },
+    { id = "black", name = "Black", color = 1908001 }
 }
 
-local used = {}
+-- One Glass: 8 iron ingots around 1 glass pane.
+items.register("one_glass", {
+    name = "One Glass",
+    texture = "minecraft:block/glass",
+    tooltip = "8 iron ingots and 1 glass pane"
+})
 
-local function run(cmd)
-    if commands and commands.run then
-        commands.run(cmd)
-    end
-end
+recipes.shaped({
+    pattern = { "III", "IGI", "III" },
+    key = { I = "minecraft:iron_ingot", G = "minecraft:glass_pane" },
+    result = "one_glass"
+})
 
-local function makeGlasses(colorName)
-    local color = COLORS[colorName]
-    if color == nil then
-        return false
-    end
-    local held = nil
-    if player and player.heldItem then
-        held = player.heldItem()
-    end
-    local hasIron = true
-    local hasPane = true
-    -- Count what the player carries, then take it.
-    local okIron, ironCount = pcall(function()
-        return inventory and inventory.count and inventory.count("minecraft:iron_ingot") or 0
-    end)
-    local okPane, paneCount = pcall(function()
-        return inventory and inventory.count and inventory.count("minecraft:glass_pane") or 0
-    end)
-    if not okIron or ironCount < 8 then hasIron = false end
-    if not okPane or paneCount < 1 then hasPane = false end
-    if not hasIron or not hasPane then
-        run("tellraw @s {\"text\":\"Glasses need 8 iron ingots and 1 glass pane.\",\"color\":\"red\"}")
-        return false
-    end
-    run("clear @s minecraft:iron_ingot 8")
-    run("clear @s minecraft:glass_pane 1")
-    run("give @s minecraft:leather_helmet[minecraft:custom_name='{\"text\":\"Glasses\",\"italic\":false}',minecraft:dyed_color=" .. color .. ",minecraft:lore=['{\"text\":\"Tinted glass\",\"italic\":true,\"color\":\"gray\"}']] 1")
-    run("tellraw @s {\"text\":\"You made a pair of Glasses.\",\"color\":\"green\"}")
-    return true
-end
+-- Glasses: One Glass + dye + One Glass in the middle row.
+local function addGlasses(dye)
+    local itemId = dye.id .. "_glasses"
+    local itemName = dye.name .. " Glasses"
 
-local function onChat(e)
-    local msg = nil
-    if type(e) == "table" then
-        msg = e.message or e.text or e.msg
-    end
-    if type(msg) ~= "string" then return end
-    local color = string.match(msg, "^/glasses%s+(%a+)$")
-    if not color then
-        if msg == "/glasses" then
-            run("tellraw @s {\"text\":\"Use /glasses red, blue, green, yellow, orange, purple, pink, black, white or clear\",\"color\":\"gray\"}")
+    items.register(itemId, {
+        name = itemName,
+        texture = "minecraft:block/" .. dye.id .. "_stained_glass",
+        tooltip = { "One Glass + " .. dye.name .. " dye + One Glass", "Right-click to wear" },
+        onUse = function()
+            commands.run("clear @s glasses:" .. itemId .. " 1")
+            commands.run("give @s minecraft:leather_helmet[minecraft:custom_name={text:\""
+                .. itemName
+                .. "\",italic:false},minecraft:dyed_color="
+                .. dye.color
+                .. ",minecraft:lore=[{text:\"Tinted glass\",italic:true,color:\"gray\"}]] 1")
+            sound.play("minecraft:item.armor.equip_leather", 1, 1)
         end
-        return
-    end
-    makeGlasses(string.lower(color))
+    })
+
+    recipes.shaped({
+        pattern = { "GDG" },
+        key = { G = "one_glass", D = "minecraft:" .. dye.id .. "_dye" },
+        result = itemId
+    })
 end
 
-local registered = false
-for _, name in ipairs({ "player_chat", "chat_message", "chat" }) do
-    local ok = pcall(function()
-        on(name, onChat)
-    end)
-    if ok then
-        registered = true
-        break
-    end
-end
-
-if not registered and type(chat) == "table" and chat.on then
-    pcall(function()
-        chat.on("message", onChat)
-    end)
+for _, dye in ipairs(DYES) do
+    addGlasses(dye)
 end
